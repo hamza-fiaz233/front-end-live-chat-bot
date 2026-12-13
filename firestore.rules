@@ -1,0 +1,70 @@
+rules_version = '2';
+
+// Security rules for the Real-Time Chat app.
+// The app has no sign-in, so rules focus on validating the SHAPE of data:
+// only known fields, correct types, sane lengths, and server-set timestamps.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function isValidUsername(name) {
+      return name is string && name.size() >= 2 && name.size() <= 20;
+    }
+
+    function isValidClientId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64;
+    }
+
+    // ---------- messages ----------
+    // Anyone can read. Messages are immutable: create only, never update/delete.
+    match /messages/{messageId} {
+      allow read: if true;
+
+      allow create: if request.resource.data.keys().hasOnly(['text', 'username', 'clientId', 'createdAt'])
+        && request.resource.data.keys().hasAll(['text', 'username', 'clientId', 'createdAt'])
+        && request.resource.data.text is string
+        && request.resource.data.text.trim().size() > 0
+        && request.resource.data.text.size() <= 500
+        && isValidUsername(request.resource.data.username)
+        && isValidClientId(request.resource.data.clientId)
+        // createdAt must be serverTimestamp(): clients cannot back/forward-date messages.
+        && request.resource.data.createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    // ---------- presence (online users) ----------
+    // One doc per browser (doc id = clientId) refreshed by a heartbeat.
+    match /presence/{clientId} {
+      allow read: if true;
+
+      allow create, update: if isValidClientId(clientId)
+        && request.resource.data.keys().hasOnly(['username', 'lastSeen'])
+        && request.resource.data.keys().hasAll(['username', 'lastSeen'])
+        && isValidUsername(request.resource.data.username)
+        && request.resource.data.lastSeen == request.time;
+
+      // Without authentication ownership cannot be proven, so delete is open.
+      // The doc carries no sensitive data and is recreated by the next heartbeat.
+      allow delete: if true;
+    }
+
+    // ---------- typing indicator ----------
+    match /typing/{clientId} {
+      allow read: if true;
+
+      allow create, update: if isValidClientId(clientId)
+        && request.resource.data.keys().hasOnly(['username', 'updatedAt'])
+        && request.resource.data.keys().hasAll(['username', 'updatedAt'])
+        && isValidUsername(request.resource.data.username)
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if true;
+    }
+
+    // Everything else is locked down.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
